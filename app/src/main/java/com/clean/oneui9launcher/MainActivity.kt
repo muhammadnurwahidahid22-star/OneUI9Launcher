@@ -2,6 +2,7 @@ package com.clean.oneui9launcher
 
 import android.Manifest
 import android.app.Activity
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -12,6 +13,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.text.TextUtils
 import android.view.Gravity
 import android.widget.Button
 import android.widget.LinearLayout
@@ -22,7 +24,8 @@ import android.widget.Toast
 
 class MainActivity : Activity() {
 
-    private lateinit var statusText: TextView
+    private lateinit var overlayStatus: TextView
+    private lateinit var notifStatus: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -41,25 +44,23 @@ class MainActivity : Activity() {
 
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(48), dp(20), dp(32))
+            setPadding(dp(20), dp(44), dp(20), dp(32))
         }
         root.addView(container)
 
-        val title = TextView(this).apply {
-            text = "HyperIsland"
-            textSize = 28f
+        container.addView(TextView(this).apply {
+            text = "HyperIsland v2"
+            textSize = 26f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.WHITE)
-        }
-        container.addView(title)
+        })
 
-        val subtitle = TextView(this).apply {
-            text = "Kapsul dinamis kamera depan ala HyperOS 3/4 untuk Redmi Note 11 Pro"
+        container.addView(TextView(this).apply {
+            text = "Kapsul interaktif notifikasi, musik live & status charger"
             textSize = 13f
             setTextColor(Color.parseColor("#9AA3B2"))
-            setPadding(0, dp(4), 0, dp(20))
-        }
-        container.addView(subtitle)
+            setPadding(0, dp(4), 0, dp(18))
+        })
 
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -71,25 +72,36 @@ class MainActivity : Activity() {
         }
         container.addView(card)
 
-        statusText = TextView(this).apply {
-            textSize = 14f
+        overlayStatus = TextView(this).apply {
+            textSize = 13f
+            setTextColor(Color.parseColor("#E2E8F0"))
+            setPadding(0, 0, 0, dp(4))
+        }
+        card.addView(overlayStatus)
+
+        notifStatus = TextView(this).apply {
+            textSize = 13f
             setTextColor(Color.parseColor("#E2E8F0"))
             setPadding(0, 0, 0, dp(14))
         }
-        card.addView(statusText)
+        card.addView(notifStatus)
 
-        val btnPerm = makeButton("1. Beri Izin Tampil di Atas Aplikasi", "#2563EB") {
-            val intent = Intent(
-                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                Uri.parse("package:$packageName")
+        card.addView(makeButton("1. Izin Tampil di Atas Aplikasi", "#2563EB") {
+            startActivity(
+                Intent(
+                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:$packageName")
+                )
             )
-            startActivity(intent)
-        }
-        card.addView(btnPerm)
+        })
 
-        val btnStart = makeButton("2. Hidupkan HyperIsland", "#10B981") {
+        card.addView(makeButton("2. Izin Baca Notifikasi & Musik", "#7C3AED") {
+            startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+        })
+
+        card.addView(makeButton("3. Hidupkan HyperIsland", "#10B981") {
             if (!Settings.canDrawOverlays(this)) {
-                Toast.makeText(this, "Aktifkan izin overlay dulu di tombol nomor 1", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "Aktifkan izin nomor 1 dulu", Toast.LENGTH_SHORT).show()
                 return@makeButton
             }
             val svc = Intent(this, IslandService::class.java)
@@ -98,15 +110,22 @@ class MainActivity : Activity() {
             } else {
                 startService(svc)
             }
-            Toast.makeText(this, "HyperIsland aktif! Ketuk kapsul di kamera depan", Toast.LENGTH_SHORT).show()
-        }
-        card.addView(btnStart)
+            Toast.makeText(this, "HyperIsland v2 Aktif!", Toast.LENGTH_SHORT).show()
+        })
 
-        val btnStop = makeButton("Matikan Kapsul", "#334155") {
+        card.addView(makeButton("Tes Pop-up Notifikasi", "#1E293B") {
+            sendBroadcast(Intent("com.clean.oneui9launcher.NEW_NOTIF").apply {
+                setPackage(packageName)
+                putExtra("pkg", packageName)
+                putExtra("title", "HyperOS 4 Super Island")
+                putExtra("text", "Notifikasi live & kontrol musik siap digunakan!")
+            })
+        })
+
+        card.addView(makeButton("Matikan Kapsul", "#334155") {
             stopService(Intent(this, IslandService::class.java))
             Toast.makeText(this, "HyperIsland dimatikan", Toast.LENGTH_SHORT).show()
-        }
-        card.addView(btnStop)
+        })
 
         val adjustCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -123,29 +142,28 @@ class MainActivity : Activity() {
         }
         container.addView(adjustCard)
 
-        val adjustTitle = TextView(this).apply {
-            text = "Kalibrasi Posisi Kamera Depan"
+        adjustCard.addView(TextView(this).apply {
+            text = "Kalibrasi Posisi Kamera"
             textSize = 15f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.WHITE)
-            setPadding(0, 0, 0, dp(12))
-        }
-        adjustCard.addView(adjustTitle)
+            setPadding(0, 0, 0, dp(10))
+        })
 
-        addSlider(adjustCard, "Posisi Atas-Bawah (Y)", prefs.getInt("offset_y", 8), 40) { v ->
+        addSlider(adjustCard, "Atas-Bawah (Y)", prefs.getInt("offset_y", 8), 40) { v ->
             prefs.edit().putInt("offset_y", v).apply()
-            sendBroadcast(Intent("com.clean.oneui9launcher.UPDATE_ISLAND"))
+            sendBroadcast(Intent("com.clean.oneui9launcher.UPDATE_ISLAND").apply { setPackage(packageName) })
         }
 
-        addSlider(adjustCard, "Posisi Kiri-Kanan (X)", prefs.getInt("offset_x", 50), 100) { v ->
+        addSlider(adjustCard, "Kiri-Kanan (X)", prefs.getInt("offset_x", 50), 100) { v ->
             prefs.edit().putInt("offset_x", v).apply()
-            sendBroadcast(Intent("com.clean.oneui9launcher.UPDATE_ISLAND"))
+            sendBroadcast(Intent("com.clean.oneui9launcher.UPDATE_ISLAND").apply { setPackage(packageName) })
         }
 
-        addSlider(adjustCard, "Lebar Kapsul", prefs.getInt("pill_w", 136), 220) { v ->
-            val width = if (v < 90) 90 else v
+        addSlider(adjustCard, "Lebar Kapsul", prefs.getInt("pill_w", 140), 220) { v ->
+            val width = if (v < 95) 95 else v
             prefs.edit().putInt("pill_w", width).apply()
-            sendBroadcast(Intent("com.clean.oneui9launcher.UPDATE_ISLAND"))
+            sendBroadcast(Intent("com.clean.oneui9launcher.UPDATE_ISLAND").apply { setPackage(packageName) })
         }
 
         setContentView(root)
@@ -153,12 +171,16 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-        val granted = Settings.canDrawOverlays(this)
-        statusText.text = if (granted) {
-            "Status Izin Overlay: Aktif (Siap dijalankan)"
-        } else {
-            "Status Izin Overlay: Belum aktif — ketuk tombol 1 dulu"
-        }
+        val hasOverlay = Settings.canDrawOverlays(this)
+        val hasNotif = isNotificationServiceEnabled()
+        overlayStatus.text = if (hasOverlay) "• Izin Overlay: Aktif" else "• Izin Overlay: Belum aktif"
+        notifStatus.text = if (hasNotif) "• Akses Notifikasi & Lagu: Aktif" else "• Akses Notifikasi & Lagu: Belum aktif (ketuk tombol 2)"
+    }
+
+    private fun isNotificationServiceEnabled(): Boolean {
+        val flat = Settings.Secure.getString(contentResolver, "enabled_notification_listeners") ?: return false
+        val target = ComponentName(this, IslandNotificationListener::class.java).flattenToString()
+        return flat.split(":").any { TextUtils.equals(it, target) }
     }
 
     private fun makeButton(label: String, hexColor: String, onClick: () -> Unit): Button {
@@ -174,7 +196,7 @@ class MainActivity : Activity() {
             }
             val lp = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(48)
+                dp(46)
             ).apply { bottomMargin = dp(10) }
             layoutParams = lp
             setOnClickListener { onClick() }
@@ -192,7 +214,7 @@ class MainActivity : Activity() {
         val sb = SeekBar(this).apply {
             this.max = max
             progress = current
-            setPadding(0, dp(4), 0, dp(12))
+            setPadding(0, dp(4), 0, dp(10))
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) {
                     tv.text = "$label: $p"
