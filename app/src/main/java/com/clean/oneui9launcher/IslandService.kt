@@ -318,8 +318,8 @@ class IslandService : Service() {
         if (isPlayingMusic && currentSong.isNotEmpty()) {
             compactLeftText.text = "♪"
             compactLeftText.setTextColor(Color.parseColor("#38BDF8"))
-            val shortTitle = if (currentSong.length > 12) currentSong.take(12) + "…" else currentSong
-            compactRightText.text = shortTitle
+            val shortTitle = if (currentSong.length > 12) currentSong.take(9) + "…" else currentSong
+            compactRightText.text = currentSong; compactRightText.ellipsize = TextUtils.TruncateAt.MARQUEE; compactRightText.isSingleLine = true; compactRightText.isSelected = true
             compactRightText.setTextColor(Color.WHITE)
         } else {
             compactLeftText.text = if (isCharging) "⚡$batteryPct%" else "$batteryPct%"
@@ -348,7 +348,7 @@ class IslandService : Service() {
         val targetW = when (newMode) {
             1 -> dp(320)
             2 -> dp(330)
-            else -> if (isPlayingMusic && currentSong.isNotEmpty()) baseW + dp(46) else baseW
+            else -> if (isPlayingMusic && currentSong.isNotEmpty()) baseW + dp(14) else baseW
         }
         val targetH = when (newMode) {
             1 -> dp(104)
