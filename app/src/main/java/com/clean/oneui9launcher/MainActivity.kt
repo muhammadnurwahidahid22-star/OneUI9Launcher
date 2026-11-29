@@ -19,6 +19,7 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.SeekBar
+import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 
@@ -51,11 +52,12 @@ class MainActivity : Activity() {
             setTextColor(Color.WHITE)
         })
         container.addView(TextView(this).apply {
-            text = "Kapsul interaktif notifikasi, musik live & status charger"
+            text = "Kapsul utama notifikasi, musik live & status charger"
             textSize = 13f
             setTextColor(Color.parseColor("#9AA3B2"))
             setPadding(0, dp(4), 0, dp(18))
         })
+
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(18), dp(18), dp(18), dp(18))
@@ -76,10 +78,21 @@ class MainActivity : Activity() {
         notifStatus = TextView(this).apply {
             textSize = 13f
             setTextColor(Color.parseColor("#E2E8F0"))
-            setPadding(0, 0, 0, dp(14))
+            setPadding(0, 0, 0, dp(12))
         }
         card.addView(notifStatus)
 
+        val primarySwitch = Switch(this).apply {
+            text = "Jadikan HyperIsland Notif Utama (Hapus Banner Ganda)"
+            textSize = 13f
+            setTextColor(Color.WHITE)
+            isChecked = prefs.getBoolean("primary_notif_mode", true)
+            setPadding(0, dp(4), 0, dp(14))
+            setOnCheckedChangeListener { _, checked ->
+                prefs.edit().putBoolean("primary_notif_mode", checked).apply()
+            }
+        }
+        card.addView(primarySwitch)
         card.addView(makeButton("1. Izin Tampil di Atas Aplikasi", "#2563EB") {
             startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
         })
@@ -93,20 +106,21 @@ class MainActivity : Activity() {
             }
             val svc = Intent(this, IslandService::class.java)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(svc) else startService(svc)
-            Toast.makeText(this, "HyperIsland v2 Aktif!", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "HyperIsland Aktif!", Toast.LENGTH_SHORT).show()
         })
         card.addView(makeButton("Tes Pop-up Notifikasi", "#1E293B") {
             sendBroadcast(Intent("com.clean.oneui9launcher.NEW_NOTIF").apply {
                 setPackage(packageName)
                 putExtra("pkg", packageName)
                 putExtra("title", "HyperOS 4 Super Island")
-                putExtra("text", "Notifikasi live & kontrol musik siap digunakan!")
+                putExtra("text", "Sekarang HyperIsland jadi banner utama!")
             })
         })
         card.addView(makeButton("Matikan Kapsul", "#334155") {
             stopService(Intent(this, IslandService::class.java))
             Toast.makeText(this, "HyperIsland dimatikan", Toast.LENGTH_SHORT).show()
         })
+
         val adjustCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(18), dp(18), dp(18), dp(18))
