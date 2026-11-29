@@ -11,13 +11,16 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.res.Configuration
+import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.Outline
 import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.hardware.camera2.CameraManager
 import android.media.AudioManager
 import android.media.MediaMetadata
+import android.media.session.MediaController
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
 import android.os.BatteryManager
@@ -25,52 +28,65 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.SystemClock
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewOutlineProvider
 import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.util.concurrent.Executors
 
 class IslandService : Service() {
 
     private lateinit var windowManager: WindowManager
     private lateinit var pillContainer: LinearLayout
     private lateinit var compactRow: LinearLayout
-    private lateinit var expandedRow: LinearLayout
-    private lateinit var notifRow: LinearLayout
+    private lateinit var expandedCard: LinearLayout
 
     private lateinit var compactLeftText: TextView
     private lateinit var compactRightText: TextView
+
+    private lateinit var albumArtView: ImageView
     private lateinit var songTitleText: TextView
     private lateinit var songArtistText: TextView
+    private lateinit var lyricCurrentText: TextView
+    private lateinit var lyricNextText: TextView
+    private lateinit var playPauseBtn: TextView
     private lateinit var torchBtn: TextView
-
-    private lateinit var notifIcon: ImageView
-    private lateinit var notifTitleText: TextView
-    private lateinit var notifBodyText: TextView
 
     private lateinit var params: WindowManager.LayoutParams
 
-    private var mode = 0
+    private var isExpanded = false
+    private var isLandscape = false
     private var batteryPct = 100
     private var isCharging = false
     private var torchOn = false
+
     private var currentSong = ""
     private var currentArtist = ""
     private var isPlayingMusic = false
+    private var lastFetchedKey = ""
+    private var syncedLyrics: List<Pair<Long, String>> = emptyList()
+    private var plainLyricPreview = ""
 
+    private val netExecutor = Executors.newSingleThreadExecutor()
     private val handler = Handler(Looper.getMainLooper())
-    private val autoCollapse = Runnable { if (mode != 0) switchMode(0) }
 
     private val mediaPoller = object : Runnable {
         override fun run() {
             pollActiveMedia()
-            handler.postDelayed(this, 2000)
+            handler.postDelayed(this, 600L)
         }
     }
 
@@ -84,19 +100,10 @@ class IslandService : Service() {
                     val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
                     isCharging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
                             status == BatteryManager.BATTERY_STATUS_FULL
-                    refreshCompactUI()
-                }
-                Intent.ACTION_POWER_CONNECTED -> {
-                    showNotificationBanner(packageName, "Pengisian Daya Aktif", "Baterai HP saat ini $batteryPct%")
-                }
-                "com.clean.oneui9launcher.NEW_NOTIF" -> {
-                    val pkg = intent.getStringExtra("pkg") ?: packageName
-                    val title = intent.getStringExtra("title") ?: "Notifikasi"
-                    val text = intent.getStringExtra("text") ?: ""
-                    showNotificationBanner(pkg, title, text)
+                    if (!isPlayingMusic) refreshUI(0L)
                 }
                 "com.clean.oneui9launcher.UPDATE_ISLAND" -> {
-                    if (mode == 0) applyCompactLayout()
+                    if (!isExpanded) applyCompactLayout()
                 }
             }
         }
@@ -105,22 +112,24 @@ class IslandService : Service() {
         super.onCreate()
         startForegroundNotification()
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
+        isLandscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
 
         pillContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#F5050507"))
+                setColor(Color.parseColor("#F507080C"))
                 cornerRadius = dp(26).toFloat()
                 setStroke(dp(1), Color.parseColor("#33FFFFFF"))
             }
         }
 
+        // COMPACT PILL
         compactRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(12), 0, dp(12), 0)
-            setOnClickListener { switchMode(if (mode == 0) 1 else 0) }
+            setOnClickListener { toggleExpand(true) }
         }
 
         compactLeftText = TextView(this).apply {
@@ -130,126 +139,140 @@ class IslandService : Service() {
             setTextColor(Color.WHITE)
             maxLines = 1
         }
-
         val spacer = View(this).apply {
             layoutParams = LinearLayout.LayoutParams(dp(14), 1, 1f)
         }
-
         compactRightText = TextView(this).apply {
             text = "●"
             textSize = 11f
             setTextColor(Color.parseColor("#38BDF8"))
             maxLines = 1
         }
-
         compactRow.addView(compactLeftText)
         compactRow.addView(spacer)
         compactRow.addView(compactRightText)
         pillContainer.addView(compactRow)
 
-        expandedRow = LinearLayout(this).apply {
+        // EXPANDED MUSIC & LYRICS CARD
+        expandedCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
             visibility = View.GONE
-            setPadding(dp(18), dp(14), dp(18), dp(14))
-            setOnClickListener { switchMode(0) }
+            setPadding(dp(16), dp(14), dp(16), dp(12))
         }
 
+        var touchStartY = 0f
+        expandedCard.setOnTouchListener { _, event ->
+            when (event.action) {
+                MotionEvent.ACTION_DOWN -> { touchStartY = event.rawY; true }
+                MotionEvent.ACTION_MOVE -> {
+                    if (touchStartY - event.rawY > dp(20)) toggleExpand(false)
+                    true
+                }
+                else -> false
+            }
+        }
+
+        val headerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        albumArtView = ImageView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(44), dp(44)).apply { rightMargin = dp(12) }
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            setImageResource(android.R.drawable.ic_media_play)
+            setBackgroundColor(Color.parseColor("#1E293B"))
+            outlineProvider = object : ViewOutlineProvider() {
+                override fun getOutline(view: View, outline: Outline) {
+                    outline.setRoundRect(0, 0, view.width, view.height, dp(12).toFloat())
+                }
+            }
+            clipToOutline = true
+            setOnClickListener { openActiveMusicApp() }
+        }
+        headerRow.addView(albumArtView)
+
+        val titleCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            setOnClickListener { openActiveMusicApp() }
+        }
         songTitleText = TextView(this).apply {
-            text = "HyperOS 4 Island"
+            text = "Tidak ada lagu diputar"
             textSize = 14f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.WHITE)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
-            gravity = Gravity.CENTER
         }
-        expandedRow.addView(songTitleText)
-
         songArtistText = TextView(this).apply {
-            text = "Baterai $batteryPct% • Siaga"
+            text = "Putar lagu di Spotify / YouTube"
             textSize = 11f
             setTextColor(Color.parseColor("#94A3B8"))
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
-            gravity = Gravity.CENTER
-            setPadding(0, dp(2), 0, dp(10))
         }
-        expandedRow.addView(songArtistText)
+        titleCol.addView(songTitleText)
+        titleCol.addView(songArtistText)
+        headerRow.addView(titleCol)
+
+        val closeBtn = TextView(this).apply {
+            text = "✕"
+            textSize = 15f
+            setTextColor(Color.parseColor("#94A3B8"))
+            setPadding(dp(10), dp(4), dp(4), dp(4))
+            setOnClickListener { toggleExpand(false) }
+        }
+        headerRow.addView(closeBtn)
+        expandedCard.addView(headerRow)
+
+        val lyricBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8); bottomMargin = dp(6) }
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#141821"))
+                cornerRadius = dp(14).toFloat()
+            }
+        }
+        lyricCurrentText = TextView(this).apply {
+            text = "♪ Menunggu pemutaran musik..."
+            textSize = 12f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor("#38BDF8"))
+            gravity = Gravity.CENTER
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        lyricNextText = TextView(this).apply {
+            text = ""
+            textSize = 11f
+            setTextColor(Color.parseColor("#64748B"))
+            gravity = Gravity.CENTER
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        lyricBox.addView(lyricCurrentText)
+        lyricBox.addView(lyricNextText)
+        expandedCard.addView(lyricBox)
 
         val controlsRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
         }
         controlsRow.addView(makeActionBtn("⏮") { controlMedia(KeyEvent.KEYCODE_MEDIA_PREVIOUS) })
-        controlsRow.addView(makeActionBtn("⏯") { controlMedia(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) })
+        playPauseBtn = makeActionBtn("⏯") { controlMedia(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) }
+        controlsRow.addView(playPauseBtn)
         controlsRow.addView(makeActionBtn("⏭") { controlMedia(KeyEvent.KEYCODE_MEDIA_NEXT) })
         torchBtn = makeActionBtn("🔦") { toggleTorch() }
         controlsRow.addView(torchBtn)
+        expandedCard.addView(controlsRow)
 
-        expandedRow.addView(controlsRow)
-        pillContainer.addView(expandedRow)
-
-        notifRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            visibility = View.GONE
-            setPadding(dp(14), dp(10), dp(16), dp(10))
-        }
-
-        var touchStartY = 0f
-        var isSwiping = false
-        notifRow.setOnTouchListener { _, event ->
-            when (event.action) {
-                MotionEvent.ACTION_DOWN -> {
-                    touchStartY = event.rawY
-                    isSwiping = false
-                    true
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    if (touchStartY - event.rawY > dp(16)) {
-                        isSwiping = true
-                        switchMode(0)
-                    }
-                    true
-                }
-                MotionEvent.ACTION_UP -> {
-                    if (!isSwiping && Math.abs(touchStartY - event.rawY) < dp(12)) {
-                        openLastNotification()
-                        switchMode(0)
-                    }
-                    true
-                }
-                else -> false
-            }
-        }
-        notifIcon = ImageView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(36), dp(36)).apply { rightMargin = dp(12) }
-        }
-        notifRow.addView(notifIcon)
-
-        val notifTextCol = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        }
-
-        notifTitleText = TextView(this).apply {
-            textSize = 13f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.WHITE)
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-        }
-        notifBodyText = TextView(this).apply {
-            textSize = 12f
-            setTextColor(Color.parseColor("#CBD5E1"))
-            maxLines = 2
-            ellipsize = TextUtils.TruncateAt.END
-        }
-        notifTextCol.addView(notifTitleText)
-        notifTextCol.addView(notifBodyText)
-        notifRow.addView(notifTextCol)
-        pillContainer.addView(notifRow)
+        pillContainer.addView(expandedCard)
 
         val prefs = getSharedPreferences("hyper_island", Context.MODE_PRIVATE)
         params = WindowManager.LayoutParams(
@@ -262,16 +285,14 @@ class IslandService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            x = dp(prefs.getInt("offset_x", 50) - 50)
-            y = dp(prefs.getInt("offset_y", 8))
+            x = if (isLandscape) 0 else dp(prefs.getInt("offset_x", 50) - 50)
+            y = if (isLandscape) dp(6) else dp(prefs.getInt("offset_y", 8))
         }
 
         windowManager.addView(pillContainer, params)
 
         val filter = IntentFilter().apply {
             addAction(Intent.ACTION_BATTERY_CHANGED)
-            addAction(Intent.ACTION_POWER_CONNECTED)
-            addAction("com.clean.oneui9launcher.NEW_NOTIF")
             addAction("com.clean.oneui9launcher.UPDATE_ISLAND")
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -281,125 +302,195 @@ class IslandService : Service() {
         }
         handler.post(mediaPoller)
     }
-
-    private fun showNotificationBanner(pkg: String, title: String, body: String) {
-        try {
-            notifIcon.setImageDrawable(packageManager.getApplicationIcon(pkg))
+    private fun getActiveController(): MediaController? {
+        return try {
+            val msm = getSystemService(Context.MEDIA_SESSION_SERVICE) as MediaSessionManager
+            val comp = ComponentName(this, IslandNotificationListener::class.java)
+            val list = msm.getActiveSessions(comp)
+            list.firstOrNull { it.playbackState?.state == PlaybackState.STATE_PLAYING } ?: list.firstOrNull()
         } catch (_: Exception) {
-            notifIcon.setImageResource(android.R.drawable.ic_dialog_info)
-        }
-        notifTitleText.text = title
-        notifBodyText.text = if (body.isNotEmpty()) body else "Ketuk untuk membuka"
-        switchMode(2)
-    }
-
-    private fun openLastNotification() {
-        try {
-            val pi = IslandNotificationListener.lastContentIntent
-            if (pi != null) {
-                pi.send()
-                return
-            }
-        } catch (_: Exception) {
-        }
-        val pkg = IslandNotificationListener.lastPackageName ?: return
-        val launch = packageManager.getLaunchIntentForPackage(pkg)
-        if (launch != null) {
-            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            startActivity(launch)
+            null
         }
     }
 
     private fun pollActiveMedia() {
-        try {
-            val msm = getSystemService(Context.MEDIA_SESSION_SERVICE) as MediaSessionManager
-            val comp = ComponentName(this, IslandNotificationListener::class.java)
-            val controllers = msm.getActiveSessions(comp)
-            val active = controllers.firstOrNull {
-                it.playbackState?.state == PlaybackState.STATE_PLAYING
-            } ?: controllers.firstOrNull()
+        val active = getActiveController()
+        var currentPos = 0L
+        if (active != null) {
+            val meta = active.metadata
+            val title = meta?.getString(MediaMetadata.METADATA_KEY_TITLE)?.trim() ?: ""
+            val artist = meta?.getString(MediaMetadata.METADATA_KEY_ARTIST)?.trim() ?: ""
+            val art: Bitmap? = meta?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
+                ?: meta?.getBitmap(MediaMetadata.METADATA_KEY_ART)
 
-            if (active != null) {
-                val meta = active.metadata
-                val title = meta?.getString(MediaMetadata.METADATA_KEY_TITLE) ?: ""
-                val artist = meta?.getString(MediaMetadata.METADATA_KEY_ARTIST) ?: ""
-                isPlayingMusic = active.playbackState?.state == PlaybackState.STATE_PLAYING
-                if (title.isNotEmpty()) {
-                    currentSong = title
-                    currentArtist = artist
-                }
-            } else {
-                isPlayingMusic = false
-                currentSong = ""
-                currentArtist = ""
+            val state = active.playbackState
+            isPlayingMusic = state?.state == PlaybackState.STATE_PLAYING
+            currentPos = state?.position ?: 0L
+            if (isPlayingMusic && state != null) {
+                val delta = SystemClock.elapsedRealtime() - state.lastPositionUpdateTime
+                currentPos += (delta * state.playbackSpeed).toLong()
             }
-            refreshCompactUI()
-        } catch (_: Exception) {
+
+            if (title.isNotEmpty()) {
+                currentSong = title
+                currentArtist = artist
+                if (art != null) {
+                    albumArtView.setImageBitmap(art)
+                } else {
+                    albumArtView.setImageResource(android.R.drawable.ic_media_play)
+                }
+                val key = "$title|$artist"
+                if (key != lastFetchedKey) {
+                    lastFetchedKey = key
+                    syncedLyrics = emptyList()
+                    plainLyricPreview = ""
+                    fetchLyricsAsync(title, artist)
+                }
+            }
+        } else {
+            isPlayingMusic = false
+            currentSong = ""
+            currentArtist = ""
+            syncedLyrics = emptyList()
+            plainLyricPreview = ""
+            lastFetchedKey = ""
+            albumArtView.setImageResource(android.R.drawable.ic_media_play)
+        }
+        refreshUI(currentPos)
+    }
+
+    private fun fetchLyricsAsync(title: String, artist: String) {
+        lyricCurrentText.text = "Mencari lirik lagu..."
+        lyricNextText.text = ""
+        netExecutor.execute {
+            try {
+                val cleanTitle = title.replace(Regex("""\(.*?\)|\[.*?]"""), "").trim()
+                val encTitle = URLEncoder.encode(cleanTitle, "UTF-8")
+                val encArtist = URLEncoder.encode(artist, "UTF-8")
+
+                var jsonStr = httpGet("https://lrclib.net/api/get?track_name=$encTitle&artist_name=$encArtist")
+                var obj: JSONObject? = if (jsonStr != null) JSONObject(jsonStr) else null
+
+                if (obj == null || !obj.has("id")) {
+                    val searchStr = httpGet("https://lrclib.net/api/search?q=$encTitle%20$encArtist")
+                    if (searchStr != null) {
+                        val arr = JSONArray(searchStr)
+                        if (arr.length() > 0) obj = arr.getJSONObject(0)
+                    }
+                }
+
+                val synced = obj?.optString("syncedLyrics", "") ?: ""
+                val plain = obj?.optString("plainLyrics", "") ?: ""
+
+                val parsed = if (synced.isNotEmpty() && synced != "null") parseLrc(synced) else emptyList()
+                val cleanPlain = if (plain.isNotEmpty() && plain != "null") {
+                    plain.lines().filter { it.isNotBlank() }.take(2).joinToString(" • ")
+                } else ""
+
+                handler.post {
+                    syncedLyrics = parsed
+                    plainLyricPreview = cleanPlain
+                }
+            } catch (_: Exception) {
+                handler.post {
+                    plainLyricPreview = "Lirik tidak tersedia untuk lagu ini"
+                }
+            }
         }
     }
 
-    private fun refreshCompactUI() {
-        if (isPlayingMusic && currentSong.isNotEmpty()) {
-            compactLeftText.text = "♪"
+    private fun httpGet(urlStr: String): String? {
+        return try {
+            val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 5000
+                readTimeout = 5000
+                setRequestProperty("User-Agent", "HyperIslandAndroid/1.0")
+            }
+            if (conn.responseCode == 200) {
+                conn.inputStream.bufferedReader().use { it.readText() }
+            } else null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun parseLrc(lrc: String): List<Pair<Long, String>> {
+        val result = mutableListOf<Pair<Long, String>>()
+        val regex = Regex("""\[(\d{2}):(\d{2})\.(\d{2,3})](.*)""")
+        for (line in lrc.lines()) {
+            val m = regex.find(line.trim()) ?: continue
+            val min = m.groupValues[1].toLongOrNull() ?: 0L
+            val sec = m.groupValues[2].toLongOrNull() ?: 0L
+            val msRaw = m.groupValues[3]
+            val ms = if (msRaw.length == 2) (msRaw.toLongOrNull() ?: 0L) * 10L else (msRaw.toLongOrNull() ?: 0L)
+            val lyric = m.groupValues[4].trim()
+            if (lyric.isNotEmpty()) {
+                result.add((min * 60_000L + sec * 1_000L + ms) to lyric)
+            }
+        }
+        return result.sortedBy { it.first }
+    }
+
+    private fun refreshUI(posMs: Long) {
+        playPauseBtn.text = if (isPlayingMusic) "⏸" else "▶"
+
+        if (currentSong.isNotEmpty()) {
+            compactLeftText.text = if (isPlayingMusic) "♪" else "❚❚"
             compactLeftText.setTextColor(Color.parseColor("#38BDF8"))
             compactRightText.text = currentSong
             compactRightText.ellipsize = TextUtils.TruncateAt.MARQUEE
             compactRightText.isSingleLine = true
             compactRightText.isSelected = true
             compactRightText.setTextColor(Color.WHITE)
+
+            songTitleText.text = currentSong
+            songArtistText.text = if (currentArtist.isNotEmpty()) currentArtist else "Pemutar Musik Aktif"
+
+            if (syncedLyrics.isNotEmpty()) {
+                var idx = syncedLyrics.indexOfLast { it.first <= posMs }
+                if (idx < 0) idx = 0
+                lyricCurrentText.text = syncedLyrics[idx].second
+                lyricNextText.text = if (idx + 1 < syncedLyrics.size) syncedLyrics[idx + 1].second else ""
+            } else if (plainLyricPreview.isNotEmpty()) {
+                lyricCurrentText.text = plainLyricPreview
+                lyricNextText.text = ""
+            }
         } else {
             compactLeftText.text = if (isCharging) "⚡$batteryPct%" else "$batteryPct%"
             compactLeftText.setTextColor(Color.WHITE)
             compactRightText.text = "●"
             compactRightText.ellipsize = TextUtils.TruncateAt.END
             compactRightText.isSelected = false
-            compactRightText.setTextColor(
-                if (isCharging) Color.parseColor("#22C55E") else Color.parseColor("#38BDF8")
-            )
-        }
+            compactRightText.setTextColor(if (isCharging) Color.parseColor("#22C55E") else Color.parseColor("#38BDF8"))
 
-        if (currentSong.isNotEmpty()) {
-            songTitleText.text = currentSong
-            songArtistText.text = if (currentArtist.isNotEmpty()) "$currentArtist • Baterai $batteryPct%" else "Memutar Musik • $batteryPct%"
-        } else {
             songTitleText.text = if (isCharging) "Mengisi Daya • $batteryPct%" else "HyperOS 4 Island"
-            songArtistText.text = "Baterai $batteryPct% • Ketuk ikon untuk kontrol"
+            songArtistText.text = "Baterai $batteryPct% • Tidak ada musik aktif"
+            lyricCurrentText.text = "♪ Putar lagu untuk menampilkan lirik"
+            lyricNextText.text = ""
         }
     }
 
-    private fun switchMode(newMode: Int) {
-        mode = newMode
-        handler.removeCallbacks(autoCollapse)
-
+    private fun toggleExpand(expand: Boolean) {
+        isExpanded = expand
         val prefs = getSharedPreferences("hyper_island", Context.MODE_PRIVATE)
         val baseW = dp(prefs.getInt("pill_w", 140))
-        val baseY = dp(prefs.getInt("offset_y", 8))
-
-        val targetW = when (newMode) {
-            1 -> dp(310)
-            2 -> dp(320)
-            else -> if (isPlayingMusic && currentSong.isNotEmpty()) baseW + dp(14) else baseW
-        }
-        val targetH = when (newMode) {
-            1 -> dp(100)
-            2 -> dp(68)
-            else -> dp(32)
-        }
-        val targetY = when (newMode) {
-            1 -> baseY + dp(14)
-            2 -> baseY + dp(24)
-            else -> baseY
+        val targetW = if (expand) dp(330) else if (currentSong.isNotEmpty()) baseW + dp(14) else baseW
+        val targetH = if (expand) dp(164) else dp(32)
+        val targetX = if (isLandscape) 0 else dp(prefs.getInt("offset_x", 50) - 50)
+        val targetY = if (isLandscape) {
+            if (expand) dp(12) else dp(6)
+        } else {
+            val baseY = dp(prefs.getInt("offset_y", 8))
+            if (expand) baseY + dp(14) else baseY
         }
 
-        compactRow.visibility = if (newMode == 0) View.VISIBLE else View.GONE
-        expandedRow.visibility = if (newMode == 1) View.VISIBLE else View.GONE
-        notifRow.visibility = if (newMode == 2) View.VISIBLE else View.GONE
-
-        if (newMode == 1) handler.postDelayed(autoCollapse, 4500L)
-        if (newMode == 2) handler.postDelayed(autoCollapse, 2600L)
+        compactRow.visibility = if (expand) View.GONE else View.VISIBLE
+        expandedCard.visibility = if (expand) View.VISIBLE else View.GONE
 
         val startW = params.width
         val startH = params.height
+        val startX = params.x
         val startY = params.y
         ValueAnimator.ofFloat(0f, 1f).apply {
             duration = 220
@@ -408,6 +499,7 @@ class IslandService : Service() {
                 val f = anim.animatedValue as Float
                 params.width = (startW + (targetW - startW) * f).toInt()
                 params.height = (startH + (targetH - startH) * f).toInt()
+                params.x = (startX + (targetX - startX) * f).toInt()
                 params.y = (startY + (targetY - startY) * f).toInt()
                 try {
                     windowManager.updateViewLayout(pillContainer, params)
@@ -417,13 +509,22 @@ class IslandService : Service() {
             start()
         }
     }
+
     private fun applyCompactLayout() {
         val prefs = getSharedPreferences("hyper_island", Context.MODE_PRIVATE)
         params.width = dp(prefs.getInt("pill_w", 140))
         params.height = dp(32)
-        params.y = dp(prefs.getInt("offset_y", 8))
-        params.x = dp(prefs.getInt("offset_x", 50) - 50)
+        params.x = if (isLandscape) 0 else dp(prefs.getInt("offset_x", 50) - 50)
+        params.y = if (isLandscape) dp(6) else dp(prefs.getInt("offset_y", 8))
         windowManager.updateViewLayout(pillContainer, params)
+    }
+
+    private fun openActiveMusicApp() {
+        try {
+            getActiveController()?.sessionActivity?.send()
+            toggleExpand(false)
+        } catch (_: Exception) {
+        }
     }
 
     private fun makeActionBtn(symbol: String, action: () -> Unit): TextView {
@@ -432,36 +533,27 @@ class IslandService : Service() {
             textSize = 18f
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
-            setPadding(dp(18), dp(6), dp(18), dp(6))
-            setOnClickListener {
-                action()
-                handler.removeCallbacks(autoCollapse)
-                handler.postDelayed(autoCollapse, 4500L)
-            }
+            setPadding(dp(20), dp(4), dp(20), dp(4))
+            setOnClickListener { action() }
         }
     }
 
     private fun controlMedia(keyCode: Int) {
-        try {
-            val msm = getSystemService(Context.MEDIA_SESSION_SERVICE) as MediaSessionManager
-            val comp = ComponentName(this, IslandNotificationListener::class.java)
-            val active = msm.getActiveSessions(comp).firstOrNull()
-            if (active != null) {
-                when (keyCode) {
-                    KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
-                        if (active.playbackState?.state == PlaybackState.STATE_PLAYING) {
-                            active.transportControls.pause()
-                        } else {
-                            active.transportControls.play()
-                        }
+        val active = getActiveController()
+        if (active != null) {
+            when (keyCode) {
+                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
+                    if (active.playbackState?.state == PlaybackState.STATE_PLAYING) {
+                        active.transportControls.pause()
+                    } else {
+                        active.transportControls.play()
                     }
-                    KeyEvent.KEYCODE_MEDIA_NEXT -> active.transportControls.skipToNext()
-                    KeyEvent.KEYCODE_MEDIA_PREVIOUS -> active.transportControls.skipToPrevious()
                 }
-                handler.postDelayed({ pollActiveMedia() }, 350)
-                return
+                KeyEvent.KEYCODE_MEDIA_NEXT -> active.transportControls.skipToNext()
+                KeyEvent.KEYCODE_MEDIA_PREVIOUS -> active.transportControls.skipToPrevious()
             }
-        } catch (_: Exception) {
+            handler.postDelayed({ pollActiveMedia() }, 250)
+            return
         }
         val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
@@ -481,17 +573,15 @@ class IslandService : Service() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        pillContainer.visibility = if (newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE) {
-            View.GONE
-        } else {
-            View.VISIBLE
-        }
+        isLandscape = newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE
+        pillContainer.visibility = View.VISIBLE
+        toggleExpand(isExpanded)
     }
 
     private fun startForegroundNotification() {
-        val channelId = "hyper_island_v2"
+        val channelId = "hyper_island_music"
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(channelId, "HyperIsland Active", NotificationManager.IMPORTANCE_MIN)
+            val channel = NotificationChannel(channelId, "HyperIsland Music", NotificationManager.IMPORTANCE_MIN)
             getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
         }
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -502,9 +592,9 @@ class IslandService : Service() {
         }
         startForeground(
             1,
-            builder.setContentTitle("HyperIsland v2")
-                .setContentText("Kapsul interaktif aktif")
-                .setSmallIcon(android.R.drawable.ic_dialog_info)
+            builder.setContentTitle("HyperIsland Music")
+                .setContentText("Kapsul musik & lirik aktif")
+                .setSmallIcon(android.R.drawable.ic_media_play)
                 .build()
         )
     }
@@ -512,6 +602,7 @@ class IslandService : Service() {
     override fun onDestroy() {
         super.onDestroy()
         handler.removeCallbacksAndMessages(null)
+        netExecutor.shutdownNow()
         try {
             unregisterReceiver(receiver)
             windowManager.removeView(pillContainer)
