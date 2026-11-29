@@ -28,6 +28,7 @@ import android.os.Looper
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
@@ -128,11 +129,10 @@ class IslandService : Service() {
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.WHITE)
             maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
         }
 
         val spacer = View(this).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(16), 1, 1f)
+            layoutParams = LinearLayout.LayoutParams(dp(14), 1, 1f)
         }
 
         compactRightText = TextView(this).apply {
@@ -189,19 +189,42 @@ class IslandService : Service() {
 
         expandedRow.addView(controlsRow)
         pillContainer.addView(expandedRow)
+
         notifRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             visibility = View.GONE
             setPadding(dp(14), dp(10), dp(16), dp(10))
-            setOnClickListener {
-                openLastNotification()
-                switchMode(0)
-            }
         }
 
+        var touchStartY = 0f
+        var isSwiping = false
+        notifRow.setOnTouchListener { _, event ->
+            when (event.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    touchStartY = event.rawY
+                    isSwiping = false
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (touchStartY - event.rawY > dp(16)) {
+                        isSwiping = true
+                        switchMode(0)
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (!isSwiping && Math.abs(touchStartY - event.rawY) < dp(12)) {
+                        openLastNotification()
+                        switchMode(0)
+                    }
+                    true
+                }
+                else -> false
+            }
+        }
         notifIcon = ImageView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(38), dp(38)).apply { rightMargin = dp(12) }
+            layoutParams = LinearLayout.LayoutParams(dp(36), dp(36)).apply { rightMargin = dp(12) }
         }
         notifRow.addView(notifIcon)
 
@@ -258,6 +281,7 @@ class IslandService : Service() {
         }
         handler.post(mediaPoller)
     }
+
     private fun showNotificationBanner(pkg: String, title: String, body: String) {
         try {
             notifIcon.setImageDrawable(packageManager.getApplicationIcon(pkg))
@@ -265,7 +289,7 @@ class IslandService : Service() {
             notifIcon.setImageResource(android.R.drawable.ic_dialog_info)
         }
         notifTitleText.text = title
-        notifBodyText.text = if (body.isNotEmpty()) body else "Ketuk untuk membuka aplikasi"
+        notifBodyText.text = if (body.isNotEmpty()) body else "Ketuk untuk membuka"
         switchMode(2)
     }
 
@@ -318,13 +342,17 @@ class IslandService : Service() {
         if (isPlayingMusic && currentSong.isNotEmpty()) {
             compactLeftText.text = "♪"
             compactLeftText.setTextColor(Color.parseColor("#38BDF8"))
-            val shortTitle = if (currentSong.length > 12) currentSong.take(9) + "…" else currentSong
-            compactRightText.text = currentSong; compactRightText.ellipsize = TextUtils.TruncateAt.MARQUEE; compactRightText.isSingleLine = true; compactRightText.isSelected = true
+            compactRightText.text = currentSong
+            compactRightText.ellipsize = TextUtils.TruncateAt.MARQUEE
+            compactRightText.isSingleLine = true
+            compactRightText.isSelected = true
             compactRightText.setTextColor(Color.WHITE)
         } else {
             compactLeftText.text = if (isCharging) "⚡$batteryPct%" else "$batteryPct%"
             compactLeftText.setTextColor(Color.WHITE)
             compactRightText.text = "●"
+            compactRightText.ellipsize = TextUtils.TruncateAt.END
+            compactRightText.isSelected = false
             compactRightText.setTextColor(
                 if (isCharging) Color.parseColor("#22C55E") else Color.parseColor("#38BDF8")
             )
@@ -345,32 +373,42 @@ class IslandService : Service() {
 
         val prefs = getSharedPreferences("hyper_island", Context.MODE_PRIVATE)
         val baseW = dp(prefs.getInt("pill_w", 140))
+        val baseY = dp(prefs.getInt("offset_y", 8))
+
         val targetW = when (newMode) {
-            1 -> dp(320)
-            2 -> dp(330)
+            1 -> dp(310)
+            2 -> dp(320)
             else -> if (isPlayingMusic && currentSong.isNotEmpty()) baseW + dp(14) else baseW
         }
         val targetH = when (newMode) {
-            1 -> dp(104)
-            2 -> dp(74)
+            1 -> dp(100)
+            2 -> dp(68)
             else -> dp(32)
+        }
+        val targetY = when (newMode) {
+            1 -> baseY + dp(14)
+            2 -> baseY + dp(24)
+            else -> baseY
         }
 
         compactRow.visibility = if (newMode == 0) View.VISIBLE else View.GONE
         expandedRow.visibility = if (newMode == 1) View.VISIBLE else View.GONE
         notifRow.visibility = if (newMode == 2) View.VISIBLE else View.GONE
 
-        if (newMode != 0) handler.postDelayed(autoCollapse, 4500)
+        if (newMode == 1) handler.postDelayed(autoCollapse, 4500L)
+        if (newMode == 2) handler.postDelayed(autoCollapse, 2600L)
 
         val startW = params.width
         val startH = params.height
+        val startY = params.y
         ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 230
+            duration = 220
             interpolator = DecelerateInterpolator()
             addUpdateListener { anim ->
                 val f = anim.animatedValue as Float
                 params.width = (startW + (targetW - startW) * f).toInt()
                 params.height = (startH + (targetH - startH) * f).toInt()
+                params.y = (startY + (targetY - startY) * f).toInt()
                 try {
                     windowManager.updateViewLayout(pillContainer, params)
                 } catch (_: Exception) {
@@ -379,7 +417,6 @@ class IslandService : Service() {
             start()
         }
     }
-
     private fun applyCompactLayout() {
         val prefs = getSharedPreferences("hyper_island", Context.MODE_PRIVATE)
         params.width = dp(prefs.getInt("pill_w", 140))
@@ -388,6 +425,7 @@ class IslandService : Service() {
         params.x = dp(prefs.getInt("offset_x", 50) - 50)
         windowManager.updateViewLayout(pillContainer, params)
     }
+
     private fun makeActionBtn(symbol: String, action: () -> Unit): TextView {
         return TextView(this).apply {
             text = symbol
@@ -398,7 +436,7 @@ class IslandService : Service() {
             setOnClickListener {
                 action()
                 handler.removeCallbacks(autoCollapse)
-                handler.postDelayed(autoCollapse, 4500)
+                handler.postDelayed(autoCollapse, 4500L)
             }
         }
     }
