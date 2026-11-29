@@ -1,289 +1,209 @@
 package com.clean.oneui9launcher
 
+import android.Manifest
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color
-import android.graphics.Outline
-import android.graphics.drawable.Drawable
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
-import android.text.Editable
-import android.text.TextWatcher
-import android.view.GestureDetector
-import android.view.LayoutInflater
-import android.view.MotionEvent
-import android.view.View
-import android.view.ViewGroup
-import android.view.ViewOutlineProvider
-import android.view.inputmethod.InputMethodManager
-import android.widget.BaseAdapter
-import android.widget.EditText
-import android.widget.FrameLayout
-import android.widget.GridView
-import android.widget.ImageView
+import android.view.Gravity
+import android.widget.Button
 import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
-import java.util.concurrent.Executors
-
-data class AppItem(
-    val label: String,
-    val packageName: String,
-    val icon: Drawable
-)
 
 class MainActivity : Activity() {
 
-    private lateinit var homeScreen: View
-    private lateinit var appDrawer: View
-    private lateinit var appsGrid: GridView
-    private lateinit var searchBar: EditText
-    private lateinit var floatingDock: LinearLayout
-
-    private val allApps = mutableListOf<AppItem>()
-    private val filteredApps = mutableListOf<AppItem>()
-    private lateinit var adapter: AppAdapter
-    private lateinit var gestureDetector: GestureDetector
+    private lateinit var statusText: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContentView(R.layout.activity_main)
 
-        homeScreen = findViewById(R.id.homeScreen)
-        appDrawer = findViewById(R.id.appDrawer)
-        appsGrid = findViewById(R.id.appsGrid)
-        searchBar = findViewById(R.id.searchBar)
-        floatingDock = findViewById(R.id.floatingDock)
-
-        styleOneUiComponents()
-        setupGestures()
-        setupSearch()
-
-        adapter = AppAdapter(this, filteredApps)
-        appsGrid.adapter = adapter
-
-        appsGrid.setOnItemClickListener { _, _, position, _ ->
-            launchApp(filteredApps[position].packageName)
-        }
-
-        appsGrid.setOnItemLongClickListener { _, _, position, _ ->
-            val app = filteredApps[position]
-            toggleDockApp(app.packageName)
-            true
-        }
-
-        loadInstalledApps()
-    }
-
-    private fun styleOneUiComponents() {
-        floatingDock.background = GradientDrawable().apply {
-            setColor(Color.parseColor("#4D252528"))
-            cornerRadius = dpToPx(28).toFloat()
-            setStroke(dpToPx(1), Color.parseColor("#33FFFFFF"))
-        }
-
-        searchBar.background = GradientDrawable().apply {
-            setColor(Color.parseColor("#2C2C30"))
-            cornerRadius = dpToPx(25).toFloat()
-            setStroke(dpToPx(1), Color.parseColor("#26FFFFFF"))
-        }
-    }
-
-    private fun setupGestures() {
-        gestureDetector = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
-            override fun onFling(
-                e1: MotionEvent?,
-                e2: MotionEvent,
-                velocityX: Float,
-                velocityY: Float
-            ): Boolean {
-                if (e1 == null) return false
-                val diffY = e2.y - e1.y
-                if (diffY < -120 && Math.abs(velocityY) > 300) {
-                    openDrawer()
-                    return true
-                }
-                return false
-            }
-        })
-
-        homeScreen.setOnTouchListener { _, event ->
-            gestureDetector.onTouchEvent(event)
-            true
-        }
-    }
-
-    private fun setupSearch() {
-        searchBar.addTextChangedListener(object : TextWatcher {
-            override fun afterTextChanged(s: Editable?) {
-                val query = s?.toString()?.trim()?.lowercase() ?: ""
-                filteredApps.clear()
-                if (query.isEmpty()) {
-                    filteredApps.addAll(allApps)
-                } else {
-                    filteredApps.addAll(allApps.filter { it.label.lowercase().contains(query) })
-                }
-                adapter.notifyDataSetChanged()
-            }
-            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
-            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
-        })
-    }
-
-    private fun loadInstalledApps() {
-        Executors.newSingleThreadExecutor().execute {
-            val pm = packageManager
-            val intent = Intent(Intent.ACTION_MAIN, null).apply {
-                addCategory(Intent.CATEGORY_LAUNCHER)
-            }
-            val resolveInfos = pm.queryIntentActivities(intent, 0)
-            val loaded = resolveInfos
-                .filter { it.activityInfo.packageName != packageName }
-                .map {
-                    AppItem(
-                        label = it.loadLabel(pm).toString(),
-                        packageName = it.activityInfo.packageName,
-                        icon = it.loadIcon(pm)
-                    )
-                }
-                .sortedBy { it.label.lowercase() }
-
-            runOnUiThread {
-                allApps.clear()
-                allApps.addAll(loaded)
-                filteredApps.clear()
-                filteredApps.addAll(loaded)
-                adapter.notifyDataSetChanged()
-                renderDock()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 101)
             }
         }
+
+        val prefs = getSharedPreferences("hyper_island", Context.MODE_PRIVATE)
+
+        val root = ScrollView(this).apply {
+            setBackgroundColor(Color.parseColor("#0D0F14"))
+        }
+
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(48), dp(20), dp(32))
+        }
+        root.addView(container)
+
+        val title = TextView(this).apply {
+            text = "HyperIsland"
+            textSize = 28f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+        }
+        container.addView(title)
+
+        val subtitle = TextView(this).apply {
+            text = "Kapsul dinamis kamera depan ala HyperOS 3/4 untuk Redmi Note 11 Pro"
+            textSize = 13f
+            setTextColor(Color.parseColor("#9AA3B2"))
+            setPadding(0, dp(4), 0, dp(20))
+        }
+        container.addView(subtitle)
+
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(18), dp(18), dp(18))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#171B24"))
+                cornerRadius = dp(20).toFloat()
+            }
+        }
+        container.addView(card)
+
+        statusText = TextView(this).apply {
+            textSize = 14f
+            setTextColor(Color.parseColor("#E2E8F0"))
+            setPadding(0, 0, 0, dp(14))
+        }
+        card.addView(statusText)
+
+        val btnPerm = makeButton("1. Beri Izin Tampil di Atas Aplikasi", "#2563EB") {
+            val intent = Intent(
+                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:$packageName")
+            )
+            startActivity(intent)
+        }
+        card.addView(btnPerm)
+
+        val btnStart = makeButton("2. Hidupkan HyperIsland", "#10B981") {
+            if (!Settings.canDrawOverlays(this)) {
+                Toast.makeText(this, "Aktifkan izin overlay dulu di tombol nomor 1", Toast.LENGTH_SHORT).show()
+                return@makeButton
+            }
+            val svc = Intent(this, IslandService::class.java)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(svc)
+            } else {
+                startService(svc)
+            }
+            Toast.makeText(this, "HyperIsland aktif! Ketuk kapsul di kamera depan", Toast.LENGTH_SHORT).show()
+        }
+        card.addView(btnStart)
+
+        val btnStop = makeButton("Matikan Kapsul", "#334155") {
+            stopService(Intent(this, IslandService::class.java))
+            Toast.makeText(this, "HyperIsland dimatikan", Toast.LENGTH_SHORT).show()
+        }
+        card.addView(btnStop)
+
+        val adjustCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(18), dp(18), dp(18))
+            val lp = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(16) }
+            layoutParams = lp
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#171B24"))
+                cornerRadius = dp(20).toFloat()
+            }
+        }
+        container.addView(adjustCard)
+
+        val adjustTitle = TextView(this).apply {
+            text = "Kalibrasi Posisi Kamera Depan"
+            textSize = 15f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            setPadding(0, 0, 0, dp(12))
+        }
+        adjustCard.addView(adjustTitle)
+
+        addSlider(adjustCard, "Posisi Atas-Bawah (Y)", prefs.getInt("offset_y", 8), 40) { v ->
+            prefs.edit().putInt("offset_y", v).apply()
+            sendBroadcast(Intent("com.clean.oneui9launcher.UPDATE_ISLAND"))
+        }
+
+        addSlider(adjustCard, "Posisi Kiri-Kanan (X)", prefs.getInt("offset_x", 50), 100) { v ->
+            prefs.edit().putInt("offset_x", v).apply()
+            sendBroadcast(Intent("com.clean.oneui9launcher.UPDATE_ISLAND"))
+        }
+
+        addSlider(adjustCard, "Lebar Kapsul", prefs.getInt("pill_w", 136), 220) { v ->
+            val width = if (v < 90) 90 else v
+            prefs.edit().putInt("pill_w", width).apply()
+            sendBroadcast(Intent("com.clean.oneui9launcher.UPDATE_ISLAND"))
+        }
+
+        setContentView(root)
     }
 
-    private fun renderDock() {
-        floatingDock.removeAllViews()
-        val prefs = getSharedPreferences("oneui_prefs", Context.MODE_PRIVATE)
-        val saved = prefs.getString("dock_packages", null)
-
-        val dockPackages = if (saved != null) {
-            saved.split(",").filter { it.isNotEmpty() }
+    override fun onResume() {
+        super.onResume()
+        val granted = Settings.canDrawOverlays(this)
+        statusText.text = if (granted) {
+            "Status Izin Overlay: Aktif (Siap dijalankan)"
         } else {
-            allApps.take(4).map { it.packageName }
+            "Status Izin Overlay: Belum aktif — ketuk tombol 1 dulu"
         }
+    }
 
-        for (pkg in dockPackages) {
-            val app = allApps.find { it.packageName == pkg } ?: continue
-            val itemView = LayoutInflater.from(this).inflate(R.layout.item_app, floatingDock, false)
-            val params = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            itemView.layoutParams = params
-
-            val iconContainer = itemView.findViewById<FrameLayout>(R.id.iconSquircleContainer)
-            val iconView = itemView.findViewById<ImageView>(R.id.appIcon)
-            val labelView = itemView.findViewById<TextView>(R.id.appLabel)
-
-            applySquircleClip(iconContainer, 18)
-            iconView.setImageDrawable(app.icon)
-            labelView.visibility = View.GONE
-
-            itemView.setOnClickListener { launchApp(app.packageName) }
-            itemView.setOnLongClickListener {
-                openAppInfo(app.packageName)
-                true
+    private fun makeButton(label: String, hexColor: String, onClick: () -> Unit): Button {
+        return Button(this).apply {
+            text = label
+            isAllCaps = false
+            textSize = 14f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor(hexColor))
+                cornerRadius = dp(14).toFloat()
             }
-            floatingDock.addView(itemView)
+            val lp = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(48)
+            ).apply { bottomMargin = dp(10) }
+            layoutParams = lp
+            setOnClickListener { onClick() }
         }
     }
 
-    private fun toggleDockApp(pkg: String) {
-        val prefs = getSharedPreferences("oneui_prefs", Context.MODE_PRIVATE)
-        val current = prefs.getString("dock_packages", "")
-            ?.split(",")
-            ?.filter { it.isNotEmpty() }
-            ?.toMutableList() ?: mutableListOf()
-
-        if (current.contains(pkg)) {
-            current.remove(pkg)
-            Toast.makeText(this, "Dihapus dari Dock", Toast.LENGTH_SHORT).show()
-        } else {
-            if (current.size >= 5) current.removeAt(0)
-            current.add(pkg)
-            Toast.makeText(this, "Disematkan ke Dock (maks 5)", Toast.LENGTH_SHORT).show()
+    private fun addSlider(parent: LinearLayout, label: String, current: Int, max: Int, onChange: (Int) -> Unit) {
+        val tv = TextView(this).apply {
+            text = "$label: $current"
+            textSize = 12f
+            setTextColor(Color.parseColor("#CBD5E1"))
         }
+        parent.addView(tv)
 
-        prefs.edit().putString("dock_packages", current.joinToString(",")).apply()
-        renderDock()
-    }
-
-    private fun launchApp(pkg: String) {
-        val launchIntent = packageManager.getLaunchIntentForPackage(pkg)
-        if (launchIntent != null) {
-            startActivity(launchIntent)
-            closeDrawer()
+        val sb = SeekBar(this).apply {
+            this.max = max
+            progress = current
+            setPadding(0, dp(4), 0, dp(12))
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) {
+                    tv.text = "$label: $p"
+                    if (fromUser) onChange(p)
+                }
+                override fun onStartTrackingTouch(s: SeekBar?) {}
+                override fun onStopTrackingTouch(s: SeekBar?) {}
+            })
         }
+        parent.addView(sb)
     }
 
-    private fun openAppInfo(pkg: String) {
-        val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-            data = Uri.parse("package:$pkg")
-        }
-        startActivity(intent)
-    }
-
-    private fun openDrawer() {
-        appDrawer.visibility = View.VISIBLE
-        homeScreen.visibility = View.GONE
-    }
-
-    private fun closeDrawer() {
-        searchBar.text.clear()
-        val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
-        imm.hideSoftInputFromWindow(searchBar.windowToken, 0)
-        appDrawer.visibility = View.GONE
-        homeScreen.visibility = View.VISIBLE
-    }
-
-    @Deprecated("Deprecated in Java")
-    override fun onBackPressed() {
-        if (appDrawer.visibility == View.VISIBLE) {
-            closeDrawer()
-        }
-    }
-
-    fun applySquircleClip(view: View, radiusDp: Int) {
-        val radiusPx = dpToPx(radiusDp).toFloat()
-        view.outlineProvider = object : ViewOutlineProvider() {
-            override fun getOutline(v: View, outline: Outline) {
-                outline.setRoundRect(0, 0, v.width, v.height, radiusPx)
-            }
-        }
-        view.clipToOutline = true
-    }
-
-    private fun dpToPx(dp: Int): Int = (dp * resources.displayMetrics.density).toInt()
-
-    inner class AppAdapter(
-        private val context: Context,
-        private val items: List<AppItem>
-    ) : BaseAdapter() {
-        override fun getCount(): Int = items.size
-        override fun getItem(position: Int): Any = items[position]
-        override fun getItemId(position: Int): Long = position.toLong()
-
-        override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {
-            val view = convertView ?: LayoutInflater.from(context)
-                .inflate(R.layout.item_app, parent, false)
-            val item = items[position]
-
-            val container = view.findViewById<FrameLayout>(R.id.iconSquircleContainer)
-            val icon = view.findViewById<ImageView>(R.id.appIcon)
-            val label = view.findViewById<TextView>(R.id.appLabel)
-
-            applySquircleClip(container, 18)
-            icon.setImageDrawable(item.icon)
-            label.text = item.label
-            return view
-        }
-    }
+    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 }
